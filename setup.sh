@@ -19,6 +19,8 @@ docker run -d \
 	--restart unless-stopped \
 	--cap-drop ALL \
 	--security-opt no-new-privileges \
+	--memory 256m \
+	--pids-limit 128 \
 	--read-only \
 	--tmpfs /tmp \
 	--tmpfs /home/app:uid=10107,gid=10107 \

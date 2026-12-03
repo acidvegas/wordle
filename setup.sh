@@ -17,6 +17,11 @@ fi
 docker run -d \
 	--name wordle \
 	--restart unless-stopped \
+	--cap-drop ALL \
+	--security-opt no-new-privileges \
+	--read-only \
+	--tmpfs /tmp \
+	--tmpfs /home/app:uid=10107,gid=10107 \
 	-p ${WORDLE_BIND:-127.0.0.1}:20004:20004 \
 	-e WORDLE_PROXIES=${WORDLE_PROXIES:-1} \
 	-v wordle_data:/data \

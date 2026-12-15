@@ -473,6 +473,77 @@ async function load() {
 	else if (!game.guesses.length && !store('wordle_seen_help')) { store('wordle_seen_help', '1'); openModal('help'); }
 }
 
+/* TV remote mode: the arrow keys move a highlight over the keys and buttons, and a click or Enter presses it wherever the pointer is.
+   Turn it on by opening the page with ?remote=1 (?remote=0 turns it off), it is remembered in this browser */
+
+const remoteParam = new URLSearchParams(location.search).get('remote');
+if (remoteParam !== null) store('wordle_remote', remoteParam);
+let remotePointer = null; // Pointer position when the highlight last moved, so a shaky air mouse does not clear it
+
+function remoteTargets() {
+	const scope = $('overlay').classList.contains('hidden') ? document : $('overlay'); // Only the open window while one is up
+	return [...scope.querySelectorAll('button, a[href], input, select')].filter((el) => !el.disabled && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+}
+
+function remoteFocus(el) {
+	document.querySelectorAll('.remote-focus').forEach((old) => old.classList.remove('remote-focus'));
+	el.classList.add('remote-focus');
+	remotePointer = null;
+	el.focus({ preventScroll: true });
+	el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function remoteMove(direction) {
+	const targets = remoteTargets(), current = document.querySelector('.remote-focus');
+	if (!targets.length) return;
+	if (!current || !targets.includes(current)) return remoteFocus(targets.find((el) => el.closest('#keyboard')) || targets[0]); // Start on the keyboard
+	const from = current.getBoundingClientRect();
+	let best = null, bestScore = Infinity;
+	for (const el of targets) {
+		if (el === current) continue;
+		const to = el.getBoundingClientRect();
+		const dx = (to.left + to.width / 2) - (from.left + from.width / 2);
+		const dy = (to.top + to.height / 2) - (from.top + from.height / 2);
+		const along  = { left: -dx, right: dx, up: -dy, down: dy }[direction];
+		const across = direction === 'left' || direction === 'right' ? Math.abs(dy) : Math.abs(dx);
+		if (along <= 1) continue;
+		const score = along + across * 2; // Prefer the nearest target that is most in line
+		if (score < bestScore) { best = el; bestScore = score; }
+	}
+	if (best) remoteFocus(best);
+}
+
+if (store('wordle_remote') === '1') {
+	document.addEventListener('keydown', (e) => {
+		if (e.altKey || e.ctrlKey || e.metaKey) return;
+		const current = document.querySelector('.remote-focus');
+		if (e.key === 'Enter' && current && remoteTargets().includes(current)) { // The phone remote's OK
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			return current.click();
+		}
+		const direction = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[e.key];
+		if (!direction || (e.target.matches('input') && (direction === 'left' || direction === 'right'))) return; // Still moves the caret
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		remoteMove(direction);
+	}, true);
+
+	document.addEventListener('click', (e) => { // The air mouse's OK clicks wherever the pointer is
+		const el = document.querySelector('.remote-focus');
+		if (!e.isTrusted || !el || el.contains(e.target) || !remoteTargets().includes(el)) return;
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		el.click();
+	}, true);
+
+	document.addEventListener('mousemove', (e) => {
+		remotePointer ??= [e.screenX, e.screenY];
+		if (Math.hypot(e.screenX - remotePointer[0], e.screenY - remotePointer[1]) < 40) return;
+		document.querySelectorAll('.remote-focus').forEach((el) => el.classList.remove('remote-focus'));
+	});
+}
+
 buildKeyboard();
 buildBoard();
 applyTheme();

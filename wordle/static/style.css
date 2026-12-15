@@ -211,6 +211,7 @@ a { color: var(--correct); }
 .key.present { background: var(--present); }
 .key.absent  { background: var(--absent); }
 .key:active { filter: brightness(0.85); }
+.remote-focus { outline: 4px solid #f5c518 !important; outline-offset: 3px; box-shadow: 0 0 24px rgba(245, 197, 24, 0.45); }
 
 /* Footer */
 .footer { flex: none; height: var(--ftr); display: flex; align-items: center; justify-content: center; }

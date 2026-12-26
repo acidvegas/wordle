@@ -6,13 +6,12 @@ set -e
 docker build -t wordle .
 docker run --rm --user root -v wordle_data:/data wordle chown -R app:app /data # data made by older root containers
 docker rm -f wordle 2>/dev/null || true
-ARCADE_ARGS=''
+set --
 if [ -n "$ARCADE_URL" ]; then
-	ARCADE_ARGS="--network arcade -e ARCADE_URL -e ARCADE_PUBLIC_URL=${ARCADE_PUBLIC_URL:-https://arcade.{domain\}} -e ARCADE_GAME=wordle -e ARCADE_KEY"
+	set -- --network arcade -e ARCADE_URL -e "ARCADE_PUBLIC_URL=${ARCADE_PUBLIC_URL:-https://arcade.{domain\}}" -e ARCADE_GAME=wordle -e ARCADE_KEY
 fi
-PUBLIC_ARGS=''
 if [ -n "$WORDLE_PUBLIC_URL" ]; then
-	PUBLIC_ARGS='-e WORDLE_PUBLIC_URL'
+	set -- "$@" -e WORDLE_PUBLIC_URL
 fi
 docker run -d \
 	--name wordle \
@@ -24,9 +23,11 @@ docker run -d \
 	--read-only \
 	--tmpfs /tmp \
 	--tmpfs /home/app:uid=10107,gid=10107 \
-	-p ${WORDLE_BIND:-127.0.0.1}:20004:20004 \
-	-e WORDLE_PROXIES=${WORDLE_PROXIES:-1} \
+	--log-driver json-file \
+	--log-opt max-size=10m \
+	--log-opt max-file=3 \
+	-p "${WORDLE_BIND:-127.0.0.1}:20004:20004" \
+	-e "WORDLE_PROXIES=${WORDLE_PROXIES:-1}" \
 	-v wordle_data:/data \
-	$ARCADE_ARGS \
-	$PUBLIC_ARGS \
+	"$@" \
 	wordle

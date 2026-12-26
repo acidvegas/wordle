@@ -1,14 +1,15 @@
 # wordle - Developed by acidvegas in Python (https://github.com/acidvegas)
 # Dockerfile
 
-FROM python:3.12-alpine
+# Pinned by digest so every build starts from the same image. To update: docker pull python:3.12-alpine, then copy the digest it prints
+FROM python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
 
 WORKDIR /app
 
 COPY requirements.txt .
 
 # zope.interface (a gevent dependency) has no musl wheel, so build its pure-python version
-RUN python3 -m pip install --upgrade pip && PURE_PYTHON=1 python3 -m pip install --no-cache-dir --only-binary :all: --no-binary zope.interface -r requirements.txt && rm requirements.txt
+RUN PURE_PYTHON=1 python3 -m pip install --no-cache-dir --only-binary :all: --no-binary zope.interface -r requirements.txt && rm requirements.txt
 
 COPY wordle/ .
 

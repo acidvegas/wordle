@@ -2,7 +2,6 @@
 # wordle - Developed by acidvegas in Python (https://github.com/acidvegas)
 # wordle/auth.py
 
-import hashlib
 import math
 import random
 import re
@@ -14,7 +13,7 @@ import time
 from flask import request
 
 import arcade
-from storage import DB_LOCK, db_connect
+from storage import DB_LOCK, db_connect, hash_key
 
 
 CAPTCHA_TTL    = 300
@@ -223,6 +222,14 @@ def captcha_verify(cid: str, answer: str) -> bool:
 	return str(answer).strip().upper() == rec[0]
 
 
+def change_password(user_id: int, password_hash: str):
+	'''Store a new password hash for an account and sign out all of its sessions.'''
+
+	with DB_LOCK, db_connect() as c:
+		c.execute('UPDATE users SET password_hash=? WHERE id=?', (password_hash, user_id))
+		c.execute('DELETE FROM sessions WHERE user_id=?', (user_id,))
+
+
 def create_api_key(user_id: int) -> str:
 	'''Create a new API key for a user, replacing any old one. Only its hash is stored.'''
 
@@ -233,11 +240,11 @@ def create_api_key(user_id: int) -> str:
 
 
 def create_session(user_id: int) -> str:
-	'''Create a login session and return its token.'''
+	'''Create a login session and return its token. Only its hash is stored.'''
 
 	token = secrets.token_urlsafe(32)
 	with DB_LOCK, db_connect() as c:
-		c.execute('INSERT INTO sessions(token, user_id, expires_at) VALUES(?, ?, ?)', (token, user_id, int(time.time()) + SESSION_TTL))
+		c.execute('INSERT INTO sessions(token, user_id, expires_at) VALUES(?, ?, ?)', (hash_key(token), user_id, int(time.time()) + SESSION_TTL))
 	return token
 
 
@@ -245,7 +252,7 @@ def delete_session(token: str):
 	'''Log a session out.'''
 
 	with DB_LOCK, db_connect() as c:
-		c.execute('DELETE FROM sessions WHERE token=?', (token,))
+		c.execute('DELETE FROM sessions WHERE token=?', (hash_key(token),))
 
 
 def delete_user(user_id: int):
@@ -264,12 +271,6 @@ def free_username(c: sqlite3.Connection, user_id: int, username: str):
 	'''Move a username off any other mirror row still holding it, so a rename swap can't hit the unique index.'''
 
 	c.execute("UPDATE users SET username=username || '#' || id WHERE username=? AND id!=?", (username, user_id))
-
-
-def hash_key(key: str) -> str:
-	'''Return the stored form of an API key.'''
-
-	return hashlib.sha256(key.encode()).hexdigest()
 
 
 def mirror_user(user_id: int, username: str):
@@ -299,7 +300,7 @@ def request_user() -> tuple:
 		SEEN[session['user_id']] = time.time()
 		return session['user_id'], session['username']
 	with db_connect() as c:
-		row = c.execute('SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token=? AND s.expires_at > ?', (token, int(time.time()))).fetchone()
+		row = c.execute('SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token=? AND s.expires_at > ?', (hash_key(token), int(time.time()))).fetchone()
 	return (row['id'], row['username']) if row else (None, None)
 
 

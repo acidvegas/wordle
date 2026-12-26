@@ -104,6 +104,17 @@ class TestApp(unittest.TestCase):
 		self.assertEqual(self.client.get('/auth/captcha', environ_base=ip).status_code, 429)
 		self.assertEqual(self.client.get('/auth/captcha', environ_base={'REMOTE_ADDR': '10.0.1.2'}).status_code, 200)
 
+	def test_bad_bodies(self):
+		'''JSON bodies that aren't objects or have non-text fields get a 400, not a crash.'''
+
+		auth.captcha_create()
+		for path in ('/auth/login', '/auth/signup', '/guess'):
+			for body in ([1], 'text', 5):
+				self.assertEqual(self.client.post(path, json=body).status_code, 400)
+		for field in wordle_app.TEXT_FIELDS:
+			for value in (1, [1], {'a': 1}, '\ud800'):
+				self.assertEqual(self.client.post('/auth/signup', json={'captcha': 'x', field: value}).get_json(), {'error': f'invalid {field}'})
+
 	def test_carry_over(self):
 		'''A guest's board moves to the account on sign in, so it can't be used to peek.'''
 
@@ -112,6 +123,57 @@ class TestApp(unittest.TestCase):
 		token = self.signup('peeker')
 		state = self.client.get('/state', headers={'X-Auth-Token': token}, environ_base=ip).get_json()
 		self.assertEqual(len(state['guesses']), 1)
+
+	def test_change_password(self):
+		'''Changing the password needs the current one, signs out every other session and returns a new one.'''
+
+		token  = self.signup('changer')
+		signed = {'X-Auth-Token': token}
+		self.assertEqual(self.client.post('/auth/password', json={'password': 'password123', 'new_password': 'newpassword1'}).status_code, 401)
+		self.assertEqual(self.client.post('/auth/password', headers=signed).status_code, 403)
+		self.assertEqual(self.client.post('/auth/password', json={'password': 'wrongpass1', 'new_password': 'newpassword1'}, headers=signed).status_code, 403)
+		self.assertEqual(self.client.post('/auth/password', json={'password': 'password123', 'new_password': 'short'}, headers=signed).status_code, 400)
+		new = self.client.post('/auth/password', json={'password': 'password123', 'new_password': 'newpassword1'}, headers=signed).get_json()['token']
+		self.assertIsNone(self.client.get('/auth/me', headers=signed).get_json()['user'])
+		self.assertEqual(self.client.get('/auth/me', headers={'X-Auth-Token': new}).get_json()['user']['username'], 'changer')
+		self.assertEqual(self.client.post('/auth/login', json={'username': 'changer', 'password': 'password123'}).status_code, 401)
+		self.assertEqual(self.client.post('/auth/login', json={'username': 'changer', 'password': 'newpassword1'}).status_code, 200)
+
+	def test_delete_account(self):
+		'''Deleting an account needs its password, is limited like logins and removes everything.'''
+
+		signed = {'X-Auth-Token': self.signup('goner')}
+		self.client.post('/guess', json={'guess': self.wrong_word()}, headers=signed)
+		with storage.db_connect() as c:
+			user_id = c.execute("SELECT id FROM users WHERE username='goner'").fetchone()['id']
+		for _ in range(10):
+			self.assertEqual(self.client.post('/auth/delete', json={'password': 'wrongpass1'}, headers=signed).status_code, 403)
+		self.assertEqual(self.client.post('/auth/delete', json={'password': 'password123'}, headers=signed).status_code, 429)
+		auth.ATTEMPTS.clear()
+		self.assertEqual(self.client.post('/auth/delete', json={'password': 'password123'}, headers=signed).status_code, 200)
+		with storage.db_connect() as c:
+			for query in ('SELECT 1 FROM users WHERE id=?', 'SELECT 1 FROM games WHERE user_id=?', 'SELECT 1 FROM sessions WHERE user_id=?'):
+				self.assertIsNone(c.execute(query, (user_id,)).fetchone())
+
+	def test_docs_and_headers(self):
+		'''The API docs use the site's own address, and every reply carries the security headers.'''
+
+		page = self.client.get('/docs', headers={'Host': 'wordle.example'})
+		self.assertIn('http://wordle.example/api/guess', page.get_data(as_text=True))
+		for reply in (page, self.client.get('/'), self.client.get('/api/state')):
+			self.assertIn("script-src 'self';", reply.headers['Content-Security-Policy'])
+			self.assertNotIn('http', reply.headers['Content-Security-Policy'])
+			self.assertEqual((reply.headers['X-Frame-Options'], reply.headers['X-Content-Type-Options']), ('DENY', 'nosniff'))
+
+	def test_ipv6_guests(self):
+		'''Guests in one IPv6 /64 share a board, other networks and mapped IPv4 addresses don't.'''
+
+		self.client.post('/guess', json={'guess': self.wrong_word()}, environ_base={'REMOTE_ADDR': '2001:db8:1:2::1'})
+		for ip, guesses in (('2001:db8:1:2:ffff::9', 1), ('2001:db8:1:3::1', 0), ('::ffff:10.0.3.1', 0)):
+			self.assertEqual(len(self.client.get('/state', environ_base={'REMOTE_ADDR': ip}).get_json()['guesses']), guesses)
+		for remote, key in (('::ffff:10.0.3.1', '10.0.3.1'), ('fe80::1%eth0', 'fe80::/64'), ('unknown', 'unknown')):
+			with wordle_app.app.test_request_context(environ_base={'REMOTE_ADDR': remote}):
+				self.assertEqual(wordle_app.client_ip(), key)
 
 	def test_login_limits(self):
 		'''Ten failed logins lock an account even with the right password, and other accounts still work.'''
@@ -227,6 +289,18 @@ class TestApp(unittest.TestCase):
 				self.assertIn(f'Sitemap: {root}sitemap.xml', self.client.get('/robots.txt', headers={'Host': 'wordle.example'}).get_data(as_text=True))
 				self.assertIn(f'<loc>{root}</loc>', self.client.get('/sitemap.xml', headers={'Host': 'wordle.example'}).get_data(as_text=True))
 
+	def test_session_hashes(self):
+		'''Session tokens are stored hashed, and plain ones from older versions are converted at startup without signing anyone out.'''
+
+		token = self.signup('hashed')
+		with storage.db_connect() as c:
+			self.assertIsNone(c.execute('SELECT 1 FROM sessions WHERE token=?', (token,)).fetchone())
+			c.execute('UPDATE sessions SET token=? WHERE token=?', (token, storage.hash_key(token)))
+		self.assertIsNone(self.client.get('/auth/me', headers={'X-Auth-Token': token}).get_json()['user'])
+		for _ in range(2):
+			storage.init_db()
+			self.assertEqual(self.client.get('/auth/me', headers={'X-Auth-Token': token}).get_json()['user']['username'], 'hashed')
+
 	def test_signup_limit(self):
 		'''One IP can make 5 accounts an hour.'''
 
@@ -326,6 +400,18 @@ class TestArcade(unittest.TestCase):
 		self.client.post('/api/guess', json={'guess': self.answer}, headers={'Authorization': f'Bearer {key}'})
 		self.assertTrue(self.pushed.wait(5))
 		arcade.push_stats.assert_called_once_with(1001, 1, {'Played': 1, 'Win %': 100, 'Current streak': 1, 'Max streak': 1, 'Average guesses': 1.0})
+
+	def test_account_settings(self):
+		'''Passwords and deletions belong to the account server, its captchas are limited here too and its avatars may load.'''
+
+		signed = {'X-Auth-Token': self.login(1014, 'arcade_settings')}
+		for path in ('/auth/password', '/auth/delete'):
+			self.assertEqual(self.client.post(path, json={'password': ''}, headers=signed).status_code, 404)
+		auth.ATTEMPTS.clear()
+		with mock.patch.object(arcade, 'captcha', return_value={'captcha_id': 'c', 'svg': ''}) as captcha:
+			codes = [self.client.get('/auth/captcha').status_code for _ in range(31)]
+		self.assertEqual((codes, captcha.call_count), ([200] * 30 + [429], 30))
+		self.assertIn("img-src 'self' data: https://arcade.acid.vegas;", self.client.get('/', headers={'Host': 'wordle.acid.vegas'}).headers['Content-Security-Policy'])
 
 	def test_carry_over(self):
 		'''A guest's finished board moves to the arcade account on sign in and pushes stats.'''

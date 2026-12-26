@@ -1,0 +1,80 @@
+<!-- wordle - Developed by acidvegas in Python (https://github.com/acidvegas) -->
+<!-- docs.html -->
+
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+	<meta name="color-scheme" content="light dark">
+	<title>wordle API</title>
+	<meta name="description" content="How to play the daily wordle from a bot or script with an API key.">
+	<link rel="canonical" href="{{ url }}docs">
+	<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}?v={{ cache_v }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ cache_v }}">
+	<script src="{{ url_for('static', filename='theme.js') }}?v={{ cache_v }}"></script>
+</head>
+<body class="docs">
+	<main>
+		<p><a href="/">Back to the game</a></p>
+		<h1>wordle API</h1>
+		<p>Play the daily puzzle from a bot or script. The bot plays as your account, so its guesses go on your board and count toward your stats and leaderboard spots.</p>
+
+		<h2>Get a key</h2>
+		<p>Sign in, open the account panel and press Create API key. The key is only shown once. Making a new key turns the old one off. Anyone with your key can play as you, so keep it private.</p>
+		<p>Send it in the <code>Authorization</code> header:</p>
+		<pre class="code"><code>Authorization: Bearer wdl_...</code></pre>
+
+		<h2>Endpoints</h2>
+		<div class="scroll">
+			<table>
+				<tr><th>Endpoint</th><th>Key</th><th>What it does</th></tr>
+				<tr><td><code>GET /api/state</code></td><td>Yes</td><td>Returns today's game</td></tr>
+				<tr><td><code>POST /api/guess</code></td><td>Yes</td><td>Makes a guess and returns today's game</td></tr>
+				<tr><td><code>GET /leaderboard?board=today</code></td><td>No</td><td>Returns the top 50 players. The board is <code>today</code>, <code>streak</code> or <code>alltime</code></td></tr>
+			</table>
+		</div>
+
+		<h2>See today's game</h2>
+		<pre class="code"><code>curl -H 'Authorization: Bearer wdl_...' {{ url }}api/state</code></pre>
+
+		<h2>Make a guess</h2>
+		<pre class="code"><code>curl -H 'Authorization: Bearer wdl_...' \
+     -H 'Content-Type: application/json' \
+     -d '{"guess": "crane"}' {{ url }}api/guess</code></pre>
+		<div class="scroll">
+			<table>
+				<tr><th>Field</th><th>Required</th><th>What it does</th></tr>
+				<tr><td><code>guess</code></td><td>Yes</td><td>A 5-letter word, in upper or lower case</td></tr>
+				<tr><td><code>hard</code></td><td>No</td><td><code>true</code> plays in hard mode. Only read on the first guess of the day</td></tr>
+				<tr><td><code>puzzle</code></td><td>No</td><td>The puzzle number you think you're playing. The guess is refused if a new puzzle has come out since</td></tr>
+			</table>
+		</div>
+
+		<h2>The game</h2>
+		<p>Both calls return the same thing:</p>
+		<pre class="code"><code>{
+	"puzzle": 1,
+	"date": "2026-11-03",
+	"max_guesses": 6,
+	"hard": false,
+	"guesses": [{"word": "CRANE", "result": ["correct", "absent", "present", "absent", "present"]}],
+	"solved": false,
+	"over": false,
+	"next_in": 10534
+}</code></pre>
+		<p><code>correct</code> is the right letter in the right spot, <code>present</code> is in the word but in another spot, and <code>absent</code> is not in the word. <code>next_in</code> is the number of seconds until the next puzzle, which comes out at midnight UTC. Once <code>over</code> is true, <code>answer</code> and <code>definition</code> are included too.</p>
+
+		<h2>Errors</h2>
+		<p>Errors look like <code>{"error": "not in word list"}</code>. A refused guess doesn't use up a try.</p>
+		<div class="scroll">
+			<table>
+				<tr><th>Status</th><th>Meaning</th></tr>
+				<tr><td>400</td><td>The guess isn't 5 letters, isn't in the word list or breaks hard mode</td></tr>
+				<tr><td>401</td><td>The API key is missing or wrong</td></tr>
+				<tr><td>409</td><td>Today's game is already over, or a new puzzle is out</td></tr>
+			</table>
+		</div>
+	</main>
+</body>
+</html>

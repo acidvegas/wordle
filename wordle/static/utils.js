@@ -233,6 +233,7 @@ function openModal(name) {
 	if (name === 'leaderboard') loadBoard(document.querySelector('#lb-tabs .active').dataset.board);
 	if (name === 'account') renderAccount();
 	if (name === 'settings') syncHard();
+	if (name === 'account-settings') for (const form of [$('password-form'), $('delete-form')]) { form.reset(); form.querySelector('.form-error').textContent = ''; }
 }
 
 function closeModal() { $('overlay').classList.add('hidden'); }
@@ -376,6 +377,7 @@ function renderAccount() {
 		$('account-name').insertAdjacentHTML('afterbegin', avatar(me.user_id));
 		$('arcade-account').classList.toggle('hidden', !ARCADE);
 		if (ARCADE) $('arcade-account').href = `${ARCADE}/account`;
+		$('local-account').classList.toggle('hidden', !!me.user_id); // only acid-arcade-db accounts have a user_id here
 		$('apikey-btn').textContent   = me.has_api_key ? 'Replace API key' : 'Create API key';
 		$('apikey-box').classList.add('hidden');
 	} else {
@@ -395,6 +397,7 @@ async function setAuthMode(mode) {
 
 async function loadCaptcha() {
 	const c = await api('/auth/captcha');
+	if (c.error) { $('auth-error').textContent = c.error; return; }
 	captchaId = c.captcha_id;
 	$('captcha-img').innerHTML = c.svg;
 	$('auth-captcha').value    = '';
@@ -422,14 +425,40 @@ $('auth-form').addEventListener('submit', async (e) => {
 	load();
 });
 
-$('logout-btn').addEventListener('click', async () => {
-	await api('/auth/logout', {});
+function signedOut() {
 	authToken = '';
 	me        = null;
 	store('wordle_auth', null);
 	renderAccount();
 	closeModal();
 	load();
+}
+
+$('logout-btn').addEventListener('click', async () => {
+	await api('/auth/logout', {});
+	signedOut();
+});
+
+$('local-account').addEventListener('click', () => openModal('account-settings'));
+
+$('password-form').addEventListener('submit', async (e) => {
+	e.preventDefault();
+	const form = e.target;
+	const data = await api('/auth/password', { password: form.elements.password.value, new_password: form.elements.new_password.value });
+	if (data.error) { form.querySelector('.form-error').textContent = data.error; return; }
+	authToken = data.token;
+	store('wordle_auth', authToken);
+	closeModal();
+	toast('Password changed');
+});
+
+$('delete-form').addEventListener('submit', async (e) => {
+	e.preventDefault();
+	const form = e.target;
+	const data = await api('/auth/delete', { password: form.elements.password.value });
+	if (data.error) { form.querySelector('.form-error').textContent = data.error; return; }
+	signedOut();
+	toast('Account deleted');
 });
 
 $('apikey-btn').addEventListener('click', async () => {

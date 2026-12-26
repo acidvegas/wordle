@@ -50,9 +50,9 @@ Guess the hidden 5-letter word in 6 tries. There is one word for everyone each d
 - The answer's definition is shown when the game ends
 - Works on phones: on-screen keyboard, fits any screen size, installs to the home screen as an app
 - Optional accounts *(username, password and a captcha)* with stats, streaks, a guess distribution and leaderboards for today, current streak and all-time
-- An API so bots *(IRC, Discord, ...)* can play with an account's API key
+- An API so bots *(IRC, Discord, ...)* can play with an account's API key, with docs at `/docs` on your own site
 
-Guests play by IP address and get no stats. Their board for the day is stored on the server, so refreshing or clearing the browser doesn't give a new try. If a guest signs in, their board moves to the account when it went further than the account's own board for the day *(a finished guest board always does)*, so a guest game can't be used to look at the answer before playing a ranked one. Each guest board can only move to one account.
+Guests play by IP address *(IPv6 by its /64 network, since one connection holds that many addresses)* and get no stats. Their board for the day is stored on the server, so refreshing or clearing the browser doesn't give a new try. If a guest signs in, their board moves to the account when it went further than the account's own board for the day *(a finished guest board always does)*, so a guest game can't be used to look at the answer before playing a ranked one. Each guest board can only move to one account.
 
 ## Word lists
 
@@ -67,7 +67,7 @@ The order of the answers is shuffled with a random seed made on first run and ke
 
 ## API
 
-Sign in, open the account panel and create an API key. A new key replaces the old one. The bot plays as your account: its guesses go on your daily board and count toward your stats and leaderboard spots.
+Sign in, open the account panel and create an API key. A new key replaces the old one. The same docs are served by the game at [`/docs`](https://wordle.supernets.org/docs), linked from the account panel. The bot plays as your account: its guesses go on your daily board and count toward your stats and leaderboard spots.
 
 Send the key in the `Authorization` header:
 
@@ -115,7 +115,7 @@ cd wordle
 ../.venv/bin/gunicorn --worker-class gevent --workers 1 --bind 127.0.0.1:20004 app:app
 ```
 
-Captchas and rate limits *(10 failed logins per account or 30 per IP in 15 minutes, 5 signups per IP an hour, 30 captchas per IP a minute)* live in memory, so always run a single worker.
+Captchas and rate limits *(10 failed logins per account or 30 per IP in 15 minutes, 5 signups per IP an hour, 30 captchas per IP a minute)* live in memory, so always run a single worker. IPv6 addresses are limited by their /64 network.
 
 ## Running with Docker
 
@@ -133,11 +133,19 @@ This builds the `wordle` image and starts a container bound to `127.0.0.1:20004`
 
 Behind a reverse proxy, `WORDLE_PROXIES` has to be set, or every guest shares the proxy's IP and the same board. Don't set it when the app is reached directly, since anyone could then fake their IP with an `X-Forwarded-For` header.
 
+## Security
+
+- The container runs as an unprivileged user with a read-only filesystem, no capabilities, memory and process limits, and capped logs. The base image is pinned by digest, so update the digest in the `Dockerfile` now and then to get security fixes.
+- Passwords are stored as salted scrypt hashes. API keys and session tokens are only stored as SHA-256 hashes.
+- The app sends a strict Content-Security-Policy and can't be put in a frame. HTTPS and `Strict-Transport-Security` are up to your reverse proxy.
+
 ## acid-arcade-db
 
-By default wordle keeps its own accounts. It can instead use acid-arcade-db, a shared account server, so one username and password works on every acid-arcade game. Each site still logs in on its own.
+This is entirely optional. By default wordle keeps its own accounts, and **Account settings** in the account panel lets players change their password or delete their account. It can instead use acid-arcade-db, a shared account server, so one username and password works on every acid-arcade game. Each site still logs in on its own.
 
-Setting `ARCADE_URL` turns this on. Signups, logins and sessions then go through acid-arcade-db, the local `users` table becomes a copy of those accounts, and each finished daily game sends your streak, win % and other stats to your arcade profile. It is also reported as a `finish` activity *(solved, guesses, hard mode and streak, all from the server's own record of the game)*, so solving the daily puzzle earns casino chips *(more for fewer guesses, plus a streak bonus)* and counts toward the arcade's daily missions. Renames and deletions made on the account server are picked up every minute. API keys stay in wordle. If the account server can't be reached, signed in requests get a 503 instead of falling back to guest play.
+Setting `ARCADE_URL` turns this on, and **Account settings** then opens the arcade's account page. Signups, logins and sessions then go through acid-arcade-db, the local `users` table becomes a copy of those accounts, and each finished daily game sends your streak, win % and other stats to your arcade profile. It is also reported as a `finish` activity *(solved, guesses, hard mode and streak, all from the server's own record of the game)*, so solving the daily puzzle earns casino chips *(more for fewer guesses, plus a streak bonus)* and counts toward the arcade's daily missions. Renames and deletions made on the account server are picked up every minute. API keys stay in wordle. If the account server can't be reached, signed in requests get a 503 instead of falling back to guest play.
+
+Don't turn this on over a database that already has its own accounts. Users are matched by ID, so an arcade player would take over the games and API key of the local account with the same ID. Start with an empty data directory instead.
 
 | Variable            | Default                   | What it does                                                                                                                                                                      |
 |---------------------|---------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -164,7 +172,7 @@ With `ARCADE_URL` set, `setup.sh` also joins the container to the `arcade` docke
 | `wordle/auth.py`    | Sessions, API keys and captcha                                     |
 | `wordle/words.py`   | Word list loading                                                  |
 | `wordle/static/`    | `utils.js`, `theme.js`, `style.css`, icons and the social preview image |
-| `wordle/templates/` | `index.html`                                                       |
+| `wordle/templates/` | `index.html` and `docs.html` *(the API docs)*                      |
 | `tests/`            | Scoring, hard mode and HTTP API tests                              |
 
 ## Data

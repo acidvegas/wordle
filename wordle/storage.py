@@ -2,6 +2,7 @@
 # wordle - Developed by acidvegas in Python (https://github.com/acidvegas)
 # wordle/storage.py
 
+import hashlib
 import json
 import os
 import secrets
@@ -64,8 +65,14 @@ def get_seed() -> str:
 		return seed
 
 
+def hash_key(key: str) -> str:
+	'''Return the stored form of an API key or session token.'''
+
+	return hashlib.sha256(key.encode()).hexdigest()
+
+
 def init_db():
-	'''Create tables.'''
+	'''Create tables and hash session tokens stored as plain text by older versions.'''
 
 	with DB_LOCK, db_connect() as c:
 		c.execute('''CREATE TABLE IF NOT EXISTS users (
@@ -91,6 +98,9 @@ def init_db():
 		)''')
 		c.execute('CREATE INDEX IF NOT EXISTS games_user ON games(user_id, puzzle)')
 		c.execute('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+		c.execute('PRAGMA secure_delete=ON') # overwrite the plain tokens instead of leaving them in free space
+		for row in c.execute('SELECT token FROM sessions WHERE length(token)=43').fetchall(): # hashes are 64 long
+			c.execute('UPDATE sessions SET token=? WHERE token=?', (hash_key(row['token']), row['token']))
 
 
 def leaderboard(board: str, puzzle: int) -> list:

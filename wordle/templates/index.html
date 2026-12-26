@@ -161,16 +161,34 @@
 				<div id="account-in" class="hidden">
 					<h2 id="account-name"></h2>
 					<a class="btn hidden" id="arcade-account" target="_blank" rel="noopener">Account settings</a>
-					<h3>API</h3>
-					<p class="dim small">Bots (IRC, Discord, ...) can play your daily game with an API key. The bot is you: its guesses count on your board, stats and leaderboard spots.</p>
+					<button class="btn hidden" id="local-account">Account settings</button>
 					<button class="btn" id="apikey-btn">Create API key</button>
 					<div id="apikey-box" class="hidden">
 						<p class="small">Copy it now, it won't be shown again. Creating a new key disables the old one.</p>
 						<code id="apikey" class="copyable"></code>
 						<pre class="code" id="api-example"></pre>
 					</div>
+					<a class="btn" href="/docs" target="_blank" rel="noopener">API docs</a>
 					<button class="btn" id="logout-btn">Log out</button>
 				</div>
+			</section>
+
+			<section data-modal="account-settings">
+				<h2>Account settings</h2>
+				<h3>Change password</h3>
+				<form id="password-form">
+					<input name="password" type="password" placeholder="current password" aria-label="Current password" autocomplete="current-password" maxlength="128" required>
+					<input name="new_password" type="password" placeholder="new password" aria-label="New password" autocomplete="new-password" minlength="8" maxlength="128" required>
+					<div class="form-error"></div>
+					<button class="btn primary" type="submit">Change password</button>
+				</form>
+				<h3>Delete account</h3>
+				<p class="dim small">Deletes your account, games, stats and streaks for good.</p>
+				<form id="delete-form">
+					<input name="password" type="password" placeholder="current password" aria-label="Current password" autocomplete="current-password" maxlength="128" required>
+					<div class="form-error"></div>
+					<button class="btn danger" type="submit">Delete account</button>
+				</form>
 			</section>
 		</div>
 	</div>

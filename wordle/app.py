@@ -2,6 +2,7 @@
 # wordle - Developed by acidvegas in Python (https://github.com/acidvegas)
 # wordle/app.py
 
+import ipaddress
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import arcade
 import game as wordle
-from auth import USERNAME_RE, api_key_user, arcade_poll, arcade_presence, attempt, blocked, captcha_create, captcha_verify, create_api_key, create_session, delete_session, mirror_user, request_token, request_user, uncache_session
+from auth import USERNAME_RE, api_key_user, arcade_poll, arcade_presence, attempt, blocked, captcha_create, captcha_verify, change_password, create_api_key, create_session, delete_session, delete_user, mirror_user, request_token, request_user, uncache_session
 from storage import DB_LOCK, broken_streaks, db_connect, delete_game, get_seed, init_db, leaderboard, load_game, meta, prune_guests, prune_sessions, save_game, user_stats
 from words import WORDS
 
@@ -26,6 +27,7 @@ CACHE_VERSION = int(time.time())
 GUESS_RE      = re.compile(r'^[A-Z]{5}$')
 STREAK_EVENTS = (7, 14, 30, 50, 100) # streaks that get an activity feed line
 PUBLIC_URL    = os.environ.get('WORDLE_PUBLIC_URL', '').rstrip('/') # canonical site for crawlers and share cards, e.g. https://wordle.acid.vegas
+TEXT_FIELDS   = ('username', 'password', 'new_password', 'captcha_id', 'captcha') # JSON body fields that must be text
 PROXIES       = int(os.environ.get('WORDLE_PROXIES', '0')) # reverse proxies in front of the app, so the real client IP is used
 
 if PROXIES:
@@ -95,12 +97,21 @@ def auth_apikey():
 def auth_captcha():
 	'''Return a new captcha.'''
 
-	if arcade.enabled():
-		return jsonify(arcade.captcha())
-	if blocked('captcha', request.remote_addr):
+	if blocked('captcha', client_ip()):
 		return api_error('too many captchas, wait a minute', 429)
-	attempt('captcha', request.remote_addr)
-	return jsonify(captcha_create())
+	attempt('captcha', client_ip())
+	return jsonify(arcade.captcha() if arcade.enabled() else captcha_create())
+
+
+@app.route('/auth/delete', methods=['POST'])
+def auth_delete():
+	'''Delete a standalone account and everything it holds.'''
+
+	user, error = password_user()
+	if error:
+		return error
+	delete_user(user['id'])
+	return jsonify({'ok': True})
 
 
 @app.route('/auth/login', methods=['POST'])
@@ -115,13 +126,13 @@ def auth_login():
 		arcade.set_cookie(resp, request.host, reply['token'])
 		return resp
 	name = (data.get('username') or '').lower()
-	if blocked('account', name) or blocked('ip', request.remote_addr):
+	if blocked('account', name) or blocked('ip', client_ip()):
 		return api_error('too many failed logins, try again in 15 minutes', 429)
 	with db_connect() as c:
 		row = c.execute('SELECT id, username, password_hash FROM users WHERE username=?', (data.get('username') or '',)).fetchone()
 	if not row or not check_password_hash(row['password_hash'], data.get('password') or ''):
 		attempt('account', name)
-		attempt('ip', request.remote_addr)
+		attempt('ip', client_ip())
 		return api_error('wrong username or password', 401)
 	prune_sessions()
 	return jsonify({'token': create_session(row['id']), 'username': row['username']})
@@ -159,6 +170,20 @@ def auth_me():
 	return resp
 
 
+@app.route('/auth/password', methods=['POST'])
+def auth_password():
+	'''Change the password of a standalone account and sign out its other sessions.'''
+
+	user, error = password_user()
+	if error:
+		return error
+	new = request.get_json(silent=True).get('new_password') or ''
+	if len(new) < 8 or len(new) > 128:
+		return api_error('password must be 8-128 characters')
+	change_password(user['id'], generate_password_hash(new))
+	return jsonify({'token': create_session(user['id'])})
+
+
 @app.route('/auth/signup', methods=['POST'])
 def auth_signup():
 	'''Create an account.'''
@@ -172,7 +197,7 @@ def auth_signup():
 		resp = jsonify({'token': reply['token'], 'username': reply['username']})
 		arcade.set_cookie(resp, request.host, reply['token'])
 		return resp
-	if blocked('signup', request.remote_addr):
+	if blocked('signup', client_ip()):
 		return api_error('too many new accounts from your address, try again later', 429)
 	if not captcha_verify(data.get('captcha_id'), data.get('captcha')):
 		return api_error('wrong captcha')
@@ -184,7 +209,7 @@ def auth_signup():
 		if c.execute('SELECT 1 FROM users WHERE username=?', (username,)).fetchone():
 			return api_error('username taken')
 		user_id = c.execute('INSERT INTO users(username, password_hash, created_at) VALUES(?, ?, ?)', (username, generate_password_hash(password), int(time.time()))).lastrowid
-	attempt('signup', request.remote_addr)
+	attempt('signup', client_ip())
 	return jsonify({'token': create_session(user_id), 'username': username})
 
 
@@ -213,6 +238,40 @@ def background_prune():
 		except Exception as e:
 			print(f'prune failed: {e}')
 		time.sleep(3600)
+
+
+@app.before_request
+def check_body():
+	'''Refuse JSON bodies the routes can't read: not an object, or a text field that isn't valid text.'''
+
+	data = request.get_json(silent=True)
+	if data is None:
+		return None
+	if not isinstance(data, dict):
+		return api_error('invalid request')
+	for key in TEXT_FIELDS:
+		value = data.get(key) or ''
+		if not isinstance(value, str) or any('\ud800' <= ch <= '\udfff' for ch in value):
+			return api_error(f'invalid {key}')
+
+
+def client_ip() -> str:
+	'''Return the address guests and rate limits are tracked by. IPv6 is cut to its /64, since one connection holds a whole /64 of addresses.'''
+
+	try:
+		ip = ipaddress.ip_address(request.remote_addr or '')
+	except ValueError:
+		return request.remote_addr
+	if ip.version == 4:
+		return str(ip)
+	return str(ip.ipv4_mapped or ipaddress.ip_network((int(ip) >> 64 << 64, 64)))
+
+
+@app.route('/docs')
+def docs():
+	'''Serve the API docs.'''
+
+	return render_template('docs.html', cache_v=CACHE_VERSION, url=site_url())
 
 
 def get_game(player: str, user_id: int) -> dict:
@@ -267,6 +326,18 @@ def robots():
 	'''Let crawlers in and point them at the sitemap.'''
 
 	return Response(f'User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /auth/\nSitemap: {site_url()}sitemap.xml\n', mimetype='text/plain')
+
+
+@app.after_request
+def security_headers(resp: Response) -> Response:
+	'''Limit what the page may load and who may frame it. Inline styles are allowed because the guess distribution bars use them.'''
+
+	avatars = arcade.public_url(request.host) if arcade.enabled() else ''
+	resp.headers['Content-Security-Policy'] = f"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: {avatars}; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	resp.headers['Referrer-Policy']         = 'strict-origin-when-cross-origin'
+	resp.headers['X-Content-Type-Options']  = 'nosniff'
+	resp.headers['X-Frame-Options']         = 'DENY'
+	return resp
 
 
 def site_url() -> str:
@@ -325,6 +396,25 @@ def make_guess(player: str, user_id: int) -> tuple:
 	if game['over']:
 		push_stats(user_id, game)
 	return jsonify(public_state(game))
+
+
+def password_user() -> tuple:
+	'''Return (user row, error response) for a signed in standalone account that sent its current password. One of the two is None.'''
+
+	if arcade.enabled():
+		abort(404)
+	user_id, username = request_user()
+	if not user_id:
+		return None, api_error('sign in first', 401)
+	if blocked('account', username.lower()) or blocked('ip', client_ip()):
+		return None, api_error('too many wrong passwords, try again in 15 minutes', 429)
+	with db_connect() as c:
+		row = c.execute('SELECT id, password_hash FROM users WHERE id=?', (user_id,)).fetchone()
+	if not row or not check_password_hash(row['password_hash'], (request.get_json(silent=True) or {}).get('password') or ''):
+		attempt('account', username.lower())
+		attempt('ip', client_ip())
+		return None, api_error('wrong password', 403)
+	return row, None
 
 
 def public_state(game: dict) -> dict:
@@ -440,7 +530,7 @@ def web_player() -> tuple:
 	'''
 
 	user_id, _ = request_user()
-	ip_player  = f'ip:{request.remote_addr}'
+	ip_player  = f'ip:{client_ip()}'
 	if not user_id:
 		return ip_player, None
 	player = f'u:{user_id}'
